@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Gelanggang Malam</title>
+<script>
+/* ============================================================
+   CONFIG: tweak semua benda kat sini
+   Game jalan pada 60 frame sesaat. Speed = px setiap frame.
+   Masa (startup, stun, dll) = bilangan frame. 60 frame = 1 saat.
+   ============================================================ */
+const CONFIG = {
+  roundTime: 60,          // saat
+  roundsToWin: 2,         // 2 = best of 3
+  maxHealth: 100,
+
+  move: {
+    walkForward: 5.0,
+    walkBack: 4.0,
+    jumpPower: 16.5,      // lagi besar = lagi tinggi
+    jumpForward: 5.6,     // laju mendatar masa lompat
+    airControl: 0.25,     // 0 = tak boleh ubah arah kat udara
+    gravity: 0.85,
+    friction: 0.82        // geseran lepas kena knockback
+  },
+
+  input: {
+    buffer: 8             // butang yang ditekan awal masih dikira selama 8 frame
+  },
+
+  // startup = sebelum kena, active = boleh kena, recovery = lepas serang
+  attacks: {
+    punch: { damage: 6,  startup: 4, active: 3, recovery: 8,  reach: 90,
+             hitstun: 16, blockstun: 10, knockback: 5,  hitstop: 5, shake: 3 },
+    kick:  { damage: 10, startup: 8, active: 4, recovery: 14, reach: 114,
+             hitstun: 20, blockstun: 14, knockback: 10, hitstop: 8, shake: 6 }
+  },
+  airActiveBonus: 8,      // serangan udara aktif lebih lama
+
+  block: { chip: 0.2,     // 20% damage masih tembus
+           pushback: 0.8 },
+
+  combo: { scaling: 0.85, // setiap hit seterusnya makin lemah
+           maxHits: 4 },  // hit ke-4 terus jatuh, elak combo tanpa henti
+
+  knockdown: { downFrames: 34, getupFrames: 14, invincible: 18 },
+
+  effects: { shake: 1,         // 0 = tutup screen shake
+             flashFrames: 5,
+             particles: 1,     // pengganda jumlah percikan
+             koSlowmo: 0.35 }, // kelajuan game masa KO
+
+  // Pengganda untuk setiap fighter
+  fighters: [
+    { name: 'RIMAU', speed: 0.94, damage: 1.08, jump: 0.97 },
+    { name: 'BAYU',  speed: 1.06, damage: 0.95, jump: 1.04 }
+  ],
+
+  // reaction = frame sebelum CPU nampak serangan, think = jarak antara keputusan
+  cpu: {
+    easy:   { reaction: 10, block: 0.20, aggression: 0.35, combo: 0.10, think: 26 },
+    normal: { reaction: 6,  block: 0.50, aggression: 0.55, combo: 0.45, think: 16 },
+    hard:   { reaction: 4,  block: 0.75, aggression: 0.72, combo: 0.80, think: 9 }
+  },
+
+  // Guna KeyboardEvent.code
+  keys: [
+    { left: ['KeyA'], right: ['KeyD'], jump: ['KeyW'], block: ['KeyS'],
+      punch: ['KeyF'], kick: ['KeyG'] },
+    { left: ['ArrowLeft'], right: ['ArrowRight'], jump: ['ArrowUp'], block: ['ArrowDown'],
+      punch: ['KeyK', 'Numpad1'], kick: ['KeyL', 'Numpad2'] }
+  ],
+
+  sound: true,
+  showHitboxes: false     // true untuk nampak hitbox masa tuning
+};
+</script>
+<style>
+  :root { --ink:#0d1a1c; --cream:#f6ead0; --orange:#f0662b; --blue:#4c8dff; --bulb:#ffc861; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--ink); color:var(--cream); overflow:hidden;
+    font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  body { touch-action:manipulation; user-select:none; -webkit-user-select:none; }
+  #stage { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { display:block; }
+  .overlay { position:fixed; inset:0; overflow:auto; display:flex; background:rgba(8,17,19,.88); z-index:5; }
+  .overlay[hidden] { display:none; }
+  .box { margin:auto; padding:20px; width:min(620px,100%); text-align:center; }
+  h1,h2 { font-family:Impact,Haettenschweiler,"Arial Narrow Bold",sans-serif; font-weight:400;
+    text-transform:uppercase; line-height:1; margin:0; letter-spacing:.01em; }
+  h1 { font-size:clamp(44px,10vw,84px); color:var(--bulb); }
+  h2 { font-size:clamp(44px,10vw,80px); }
+  .sub { margin:10px 0 22px; }
+  .row { display:flex; gap:12px; justify-content:center; flex-wrap:wrap; }
+  button { font:inherit; color:inherit; cursor:pointer; }
+  .btn { min-height:52px; padding:10px 26px; border:2px solid var(--cream); border-radius:4px;
+    background:transparent; font-weight:700; font-size:18px; }
+  .btn.main { background:var(--orange); border-color:var(--orange); color:#1c0b03; }
+  .btn:hover { background:var(--cream); border-color:var(--cream); color:var(--ink); }
+  button:focus-visible { outline:3px solid var(--bulb); outline-offset:3px; }
+  .diff { margin:20px 0 24px; align-items:center; gap:4px; }
+  .diff span { margin-right:8px; }
+  .diff button { min-height:40px; padding:6px 16px; border:0; border-bottom:3px solid transparent; background:none; }
+  .diff button[aria-pressed=true] { border-color:var(--bulb); color:var(--bulb); font-weight:700; }
+  table { margin:0 auto; border-collapse:collapse; font-size:15px; }
+  th,td { padding:4px 14px; text-align:center; }
+  th:first-child { text-align:left; font-weight:400; }
+  thead th:nth-child(2) { color:var(--orange); } thead th:nth-child(3) { color:var(--blue); }
+  kbd { font:700 14px ui-monospace,Consolas,monospace; }
+  .hint { margin:16px 0 0; font-size:14px; }
+  #touch { display:none; position:fixed; z-index:3; left:0; right:0; bottom:0;
+    padding:12px max(12px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+    justify-content:space-between; pointer-events:none; }
+  #touch div { display:grid; grid-template-columns:repeat(2,64px); gap:8px; }
+  #touch button { pointer-events:auto; height:60px; border-radius:10px; border:2px solid rgba(246,234,208,.6);
+    background:rgba(13,26,28,.55); font-weight:700; font-size:13px; padding:0; touch-action:none; }
+  #touch button.on { background:var(--orange); color:#1c0b03; }
+  @media (max-width:480px) { .diff span { width:100%; margin:0; } }
+  @media (pointer:coarse) { body.playing #touch { display:flex; } }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" aria-label="Gelanggang permainan"></canvas></div>
+
+<div id="touch" aria-label="Kawalan sentuh">
+  <div><button data-a="jump">Lompat</button><button data-a="block">Block</button>
+       <button data-a="left">Kiri</button><button data-a="right">Kanan</button></div>
+  <div style="align-content:end"><button data-a="punch">Punch</button><button data-a="kick">Kick</button></div>
+</div>
+
+<div id="menu" class="overlay"><div class="box">
+  <h1>Gelanggang Malam</h1>
+  <p class="sub">Rimau lawan Bayu. Siapa menang dua round dulu, dia juara.</p>
+  <div class="row">
+    <button class="btn main" id="goCpu">Lawan CPU</button>
+    <button class="btn" id="go2p">2 Player</button>
+  </div>
+  <div class="row diff" role="group" aria-label="Tahap CPU"><span>Tahap CPU:</span>
+    <button data-d="easy" aria-pressed="false">Senang</button>
+    <button data-d="normal" aria-pressed="true">Biasa</button>
+    <button data-d="hard" aria-pressed="false">Susah</button></div>
+  <table>
+    <thead><tr><th></th><th>Player 1</th><th>Player 2</th></tr></thead>
+    <tbody>
+      <tr><th>Gerak</th><td><kbd>A</kbd> <kbd>D</kbd></td><td><kbd>←</kbd> <kbd>→</kbd></td></tr>
+      <tr><th>Lompat / Block</th><td><kbd>W</kbd> / <kbd>S</kbd></td><td><kbd>↑</kbd> / <kbd>↓</kbd></td></tr>
+      <tr><th>Punch / Kick</th><td><kbd>F</kbd> / <kbd>G</kbd></td><td><kbd>K</kbd> / <kbd>L</kbd></td></tr>
+    </tbody>
+  </table>
+  <p class="hint"><kbd>P</kbd> pause, <kbd>M</kbd> bunyi. Punch yang kena boleh terus sambung ke kick.</p>
+</div></div>
+
+<div id="pause" class="overlay" hidden><div class="box">
+  <h2>Pause</h2><p class="sub">Game berhenti sekejap.</p>
+  <div class="row"><button class="btn main" id="resume">Sambung</button><button class="btn" id="quit">Menu utama</button></div>
+</div></div>
+
+<div id="over" class="overlay" hidden><div class="box">
+  <h2 id="overTitle"></h2><p class="sub" id="overSub"></p>
+  <div class="row"><button class="btn main" id="rematch">Rematch</button><button class="btn" id="toMenu">Menu utama</button></div>
+</div></div>
+
+<script>
+'use strict';
+/* ---------- Asas ---------- */
+const W = 960, H = 540, GROUND = 462, EDGE = 46, BODY_HALF = 26, BODY_H = 168, STEP = 1000 / 60;
+const $ = id => document.getElementById(id);
+const canvas = $('c'), ctx = canvas.getContext('2d');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const DISPLAY = 'Impact,Haettenschweiler,"Arial Narrow Bold",sans-serif';
+
+const G = { scene: 'menu', mode: 'cpu', diff: 'normal', t: 0, tick: 0, round: 1, wins: [0, 0], time: 0,
+            hitstop: 0, shake: 0, paused: false, f: [], parts: [], text: null, winner: -1 };
+
+/* ---------- Input ---------- */
+const held = new Set();                     // semua key / butang sentuh yang tengah ditekan
+const newInput = () => ({ l: false, r: false, b: false, last: 0, buf: { punch: 0, kick: 0, jump: 0 } });
+const inputs = [newInput(), newInput()];
+
+function lookup(code) {
+  for (let p = 0; p < 2; p++)
+    for (const a in CONFIG.keys[p])
+      if (CONFIG.keys[p][a].includes(code)) return { p: G.mode === 'cpu' ? 0 : p, a };
+  if (code.startsWith('touch-')) return { p: 0, a: code.slice(6) };
+  return null;
+}
+function press(code) {
+  if (held.has(code)) return;
+  held.add(code);
+  const k = lookup(code); if (!k) return;
+  const inp = inputs[k.p];
+  if (k.a in inp.buf) inp.buf[k.a] = CONFIG.input.buffer;
+  if (k.a === 'left') inp.last = -1;
+  if (k.a === 'right') inp.last = 1;
+  syncHeld();
+}
+function release(code) { held.delete(code); syncHeld(); }
+function syncHeld() {
+  for (const i of inputs) i.l = i.r = i.b = false;
+  for (const c of held) {
+    const k = lookup(c); if (!k) continue;
+    const i = inputs[k.p];
+    if (k.a === 'left') i.l = true; else if (k.a === 'right') i.r = true; else if (k.a === 'block') i.b = true;
+  }
+}
+function clearInput() {
+  held.clear(); syncHeld();
+  for (const i of inputs) i.buf.punch = i.buf.kick = i.buf.jump = 0;
+}
+// Kalau kiri + kanan ditekan serentak, yang terakhir menang
+const dirOf = i => i.l && i.r ? i.last : i.r ? 1 : i.l ? -1 : 0;
+const playing = () => G.scene !== 'menu' && G.scene !== 'over';
+
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (playing()) {
+    if (e.code === 'KeyP' || e.code === 'Escape') { if (!e.repeat) setPause(!G.paused); return; }
+    if (!G.paused && lookup(e.code)) { e.preventDefault(); if (!e.repeat) press(e.code); }
+  }
+  if (e.code === 'KeyM' && !e.repeat) CONFIG.sound = !CONFIG.sound;
+});
+addEventListener('keyup', e => release(e.code));
+addEventListener('blur', () => { clearInput(); if (playing()) setPause(true); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && playing()) setPause(true); });
+for (const b of document.querySelectorAll('#touch button')) {
+  const code = 'touch-' + b.dataset.a;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add('on'); if (!G.paused) press(code); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'])
+    b.addEventListener(ev, () => { b.classList.remove('on'); release(code); });
+  b.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+/* ---------- Bunyi (synth, tiada fail luar) ---------- */
+let ac = null, noiseBuf = null;
+function initAudio() {
+  try {
+    if (!ac) {
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      noiseBuf = ac.createBuffer(1, ac.sampleRate * .3, ac.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (ac.state === 'suspended') ac.resume();
+  } catch (_) { ac = null; }
+}
+function env(vol, dur) {
+  const g = ac.createGain(), t = ac.currentTime;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + dur);
+  g.connect(ac.destination); return g;
+}
+function tone(f1, f2, dur, vol, type = 'sine') {
+  if (!ac || !CONFIG.sound) return;
+  const o = ac.createOscillator(), t = ac.currentTime;
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  o.connect(env(vol, dur)); o.start(t); o.stop(t + dur);
+}
+function noise(freq, dur, vol) {
+  if (!ac || !CONFIG.sound) return;
+  const s = ac.createBufferSource(), fl = ac.createBiquadFilter(), t = ac.currentTime;
+  s.buffer = noiseBuf; fl.type = 'bandpass'; fl.frequency.value = freq; fl.Q.value = .8;
+  s.connect(fl); fl.connect(env(vol, dur)); s.start(t); s.stop(t + dur);
+}
+const sfx = {
+  whoosh: k => noise(k === 'kick' ? 700 : 1200, .1, .14),
+  hit: k => { tone(k === 'kick' ? 170 : 230, 45, .16, .5); noise(k === 'kick' ? 900 : 1700, .09, .5); },
+  block: () => { tone(620, 300, .08, .13, 'square'); noise(2800, .05, .2); },
+  jump: () => tone(220, 420, .1, .08, 'triangle'),
+  ko: () => { tone(150, 30, .7, .7); noise(400, .28, .6); },
+  bell: () => { tone(880, 860, .5, .2, 'triangle'); tone(1320, 1300, .35, .1); },
+  tick: () => tone(900, 880, .05, .1, 'square')
+};
+
+/* ---------- Pose: sudut dalam darjah, 0 = ke bawah, + = ke depan ----------
+   au/al = lengan depan atas/bawah, bu/bl = lengan belakang
+   lu/ll = kaki depan peha/betis,  ru/rl = kaki belakang */
+const P = (lean, shift, au, al, bu, bl, lu, ll, ru, rl) => ({ lean, shift, au, al, bu, bl, lu, ll, ru, rl });
+const POSE = {
+  idle:    P(9, 0, 42, 128, 12, 112, 32, -2, -20, -42),
+  block:   P(-3, -5, 62, 168, 48, 160, 38, -12, -26, -52),
+  hurt:    P(-24, -8, 75, 60, -45, 20, 34, 8, -8, -48),
+  jump:    P(12, 0, 60, 120, -30, 60, 78, -18, 12, -70),
+  punchW:  P(2, -4, 5, 120, -30, 95, 30, -4, -22, -44),
+  punchA:  P(20, 12, 90, 91, -25, 100, 44, 2, -34, -44),
+  kickW:   P(-10, 0, 35, 130, -20, 80, 100, -5, -4, -16),
+  kickA:   P(-30, 14, 20, 110, -50, 30, 97, 95, -8, -12),
+  airPunch:P(26, 4, 62, 64, -30, 80, 60, -40, 5, -75),
+  airKick: P(-8, 4, 30, 120, -60, 20, 62, 60, 45, -65),
+  fall:    P(-62, 0, 110, 130, -100, -80, 80, 50, 45, 20),
+  down:    P(-88, 0, 100, 95, -120, -95, 86, 88, 70, 100),
+  getup:   P(35, 0, 30, 60, 10, 40, 85, -30, -10, -88),
+  win:     P(-5, 0, 168, 176, 20, 100, 12, 2, -14, -18)
+};
+const THIGH = 42, SHIN = 43, TORSO = 56, UARM = 33, FARM = 34;
+
+/* ---------- Fighter ---------- */
+const LOOK = [
+  { scale: 1.03, bulk: 1.16, skin: '#c98252', top: '#f0662b', topDark: '#b9431a', pants: '#3a2a35', wrap: '#f6ead0',
+    hair: '#2a1512', trail: '#ffc861', line: '#1a0d0c', accent: '#f0662b' },
+  { scale: 1.0, bulk: .94, skin: '#e0aa7c', top: '#f0ead9', topDark: '#c3bda9', pants: '#dcd5c1', wrap: '#4c8dff',
+    hair: '#17233f', trail: '#4c8dff', line: '#101a2b', accent: '#4c8dff' }
+];
+const WHITE = { skin: '#fff', top: '#fff', topDark: '#fff', pants: '#fff', wrap: '#fff', hair: '#fff', trail: '#fff', line: '#fff', accent: '#fff' };
+
+function makeFighter(id, x, face) {
+  const f = { id, def: CONFIG.fighters[id], look: LOOK[id], x, y: 0, px: x, py: 0, vx: 0, vy: 0, face,
+    hp: CONFIG.maxHealth, ghost: CONFIG.maxHealth, state: 'idle', t: 0, stun: 0, move: null, connected: false, didHit: false,
+    atkId: 0, alt: false, combo: 0, comboShow: 0, inv: 0, flash: 0, downT: 0, walk: 0, pose: { ...POSE.idle },
+    j: null, tail: [], swing: [], ai: { t: 0, plan: 'wait', seen: -1, combo: -1, air: false } };
+  joints(f);
+  const a = tailAnchor(f);
+  for (let i = 0; i < 8; i++) f.tail.push({ x: a.x - face * i * 8, y: a.y + i * 3 });
+  return f;
+}
+const airborne = f => f.y < 0 || f.vy < 0;
+const setState = (f, s) => { f.state = s; f.t = 0; };
+const canAct = f => f.state === 'idle' || f.state === 'walk' || f.state === 'block' || f.state === 'jump';
+
+function startAttack(f, inp, name) {
+  inp.buf[name] = 0;
+  if (name === 'punch') f.alt = f.move === 'punch' ? !f.alt : false;
+  f.move = name; f.didHit = f.connected = false; f.atkId++; f.swing.length = 0;
+  f.air = airborne(f);
+  if (!f.air) f.vx *= .4;
+  setState(f, 'attack'); sfx.whoosh(name);
+}
+function atkFrames(f) {
+  const m = CONFIG.attacks[f.move], active = m.active + (f.air ? CONFIG.airActiveBonus : 0);
+  return { m, from: m.startup, to: m.startup + active, end: m.startup + active + m.recovery };
+}
+
+function updateFighter(f, o, inp) {
+  f.t++;
+  const M = CONFIG.move, ground = !airborne(f);
+
+  // 1. Habiskan state yang dah tamat dulu, supaya input boleh jalan pada frame yang sama
+  if (f.state === 'attack') {
+    const a = atkFrames(f);
+    if (f.connected && f.move === 'punch' && f.t > a.from + 1 && inp.buf.kick > 0) startAttack(f, inp, 'kick');
+    else if (f.t > a.end) setState(f, ground ? 'idle' : 'jump');
+  } else if ((f.state === 'hurt' || f.state === 'blockstun') && f.t > f.stun) setState(f, 'idle');
+  else if (f.state === 'down' && ground) {
+    if (++f.downT > CONFIG.knockdown.downFrames && f.hp > 0) setState(f, 'getup');
+  } else if (f.state === 'getup' && f.t > CONFIG.knockdown.getupFrames) { setState(f, 'idle'); f.inv = CONFIG.knockdown.invincible; }
+
+  // 2. Input
+  if (canAct(f)) {
+    const d = dirOf(inp);
+    if (ground) {
+      if (o.x !== f.x) f.face = o.x > f.x ? 1 : -1;
+      if (inp.buf.kick > 0) startAttack(f, inp, 'kick');
+      else if (inp.buf.punch > 0) startAttack(f, inp, 'punch');
+      else if (inp.buf.jump > 0) {
+        inp.buf.jump = 0; f.vy = -M.jumpPower * f.def.jump; f.vx = d * M.jumpForward * f.def.speed;
+        setState(f, 'jump'); sfx.jump(); dust(f.x, 5);
+      } else if (inp.b) { if (f.state !== 'block') setState(f, 'block'); f.vx = 0; }
+      else if (d) {
+        if (f.state !== 'walk') setState(f, 'walk');
+        f.vx = d * (d === f.face ? M.walkForward : M.walkBack) * f.def.speed; f.walk += d * f.face * .24;
+      } else { if (f.state !== 'idle') setState(f, 'idle'); f.vx = 0; }
+    } else {
+      if (inp.buf.kick > 0) startAttack(f, inp, 'kick');
+      else if (inp.buf.punch > 0) startAttack(f, inp, 'punch');
+      if (d) f.vx = clamp(f.vx + d * M.airControl, -M.jumpForward * f.def.speed, M.jumpForward * f.def.speed);
+    }
+  }
+  physics(f);
+  for (const k in inp.buf) if (inp.buf[k] > 0) inp.buf[k]--;
+}
+
+function physics(f) {
+  if (airborne(f)) {
+    f.vy += CONFIG.move.gravity; f.y += f.vy;
+    if (f.y >= 0) {
+      f.y = 0; f.vy = 0; dust(f.x, f.state === 'down' ? 12 : 4);
+      if (f.state === 'down') { f.vx *= .5; shake(4); noise(200, .15, .35); }
+      else if (f.state === 'jump' || f.state === 'attack') { setState(f, 'idle'); f.vx = 0; }
+    }
+  } else if (f.state !== 'walk') f.vx *= CONFIG.move.friction;
+  f.x = clamp(f.x + f.vx, EDGE, W - EDGE);
+  if (f.inv > 0) f.inv--;
+  if (f.flash > 0) f.flash--;
+  if (f.comboShow > 0) f.comboShow--;
+}
+
+// Elak dua badan bertindih
+function separate(a, b) {
+  if (a.state === 'down' || b.state === 'down') return;
+  if (Math.abs(a.y - b.y) > BODY_H * .7) return;
+  const gap = BODY_HALF * 2 - Math.abs(a.x - b.x);
+  if (gap <= 0) return;
+  const s = a.x < b.x || (a.x === b.x && a.id === 0) ? -1 : 1;
+  a.x = clamp(a.x + s * gap / 2, EDGE, W - EDGE); b.x = clamp(b.x - s * gap / 2, EDGE, W - EDGE);
+  const rest = BODY_HALF * 2 - Math.abs(a.x - b.x);           // salah satu kat dinding
+  if (rest > 0) { if (a.x <= EDGE || a.x >= W - EDGE) b.x -= s * rest; else a.x += s * rest; }
+}
+
+function hitBox(f) {
+  const m = CONFIG.attacks[f.move];
+  let top, bot;
+  if (f.air) { top = f.move === 'kick' ? -85 : -120; bot = f.move === 'kick' ? 5 : -45; }
+  else { top = f.move === 'kick' ? -120 : -148; bot = f.move === 'kick' ? -62 : -108; }
+  const x2 = f.x + f.face * m.reach;
+  return { x1: Math.min(f.x, x2), x2: Math.max(f.x, x2), y1: f.y + top, y2: f.y + bot };
+}
+const hurtBox = f => ({ x1: f.x - BODY_HALF, x2: f.x + BODY_HALF, y1: f.y - BODY_H, y2: f.y - (airborne(f) ? 25 : 0) });
+function touches(a, d) {
+  if (a.state !== 'attack' || a.didHit || d.inv > 0 || d.state === 'down' || d.state === 'getup') return false;
+  const w = atkFrames(a);
+  if (a.t <= w.from || a.t > w.to) return false;
+  const h = hitBox(a), b = hurtBox(d);
+  return h.x1 < b.x2 && h.x2 > b.x1 && h.y1 < b.y2 && h.y2 > b.y1;
+}
+
+function applyHit(a, d, move) {
+  const m = CONFIG.attacks[move], dir = a.x === d.x ? a.face : a.x < d.x ? 1 : -1;
+  const cx = d.x - dir * 20, cy = GROUND + clamp(a.y + (move === 'kick' ? -92 : -128), d.y - 150, d.y - 40);
+  a.connected = true;
+  const blocked = (d.state === 'block' || d.state === 'blockstun') && !airborne(d);
+  let dmg = m.damage * a.def.damage;
+  G.hitstop = Math.max(G.hitstop, blocked ? Math.ceil(m.hitstop * .6) : m.hitstop);
+
+  if (blocked) {
+    d.hp = Math.max(0, d.hp - dmg * CONFIG.block.chip);
+    d.stun = m.blockstun; setState(d, 'blockstun'); d.vx = dir * m.knockback * CONFIG.block.pushback;
+    spark(cx, cy, dir, '#bcd8ff', 7); sfx.block(); shake(m.shake * .3);
+  } else {
+    a.combo = d.state === 'hurt' ? a.combo + 1 : 1;
+    a.comboShow = 70;
+    dmg *= Math.pow(CONFIG.combo.scaling, a.combo - 1);
+    d.hp = Math.max(0, d.hp - dmg);
+    d.flash = CONFIG.effects.flashFrames;
+    const knock = airborne(d) || a.combo >= CONFIG.combo.maxHits;
+    d.vx = dir * m.knockback;
+    if (knock) { d.vy = -7; d.vx = dir * (m.knockback * .4 + 3); d.downT = 0; setState(d, 'down'); }
+    else { d.stun = m.hitstun; setState(d, 'hurt'); }
+    spark(cx, cy, dir, move === 'kick' ? '#ffc861' : '#fff1c9', move === 'kick' ? 18 : 11, true);
+    sfx.hit(move); shake(m.shake);
+  }
+  // Lawan kat dinding: penyerang pula yang tertolak
+  if (!airborne(a) && (d.x <= EDGE + 4 || d.x >= W - EDGE - 4)) a.vx = -dir * m.knockback * .9;
+
+  if (d.hp <= 0) {
+    d.vy = -9; d.vx = dir * 7; d.downT = 0; setState(d, 'down');
+    G.hitstop = 14; shake(11); sfx.ko(); spark(cx, cy, dir, '#ffc861', 26, true);
+  }
+}
+
+/* ---------- CPU: guna input yang sama macam player ---------- */
+function cpu(f, o, inp) {
+  const d = CONFIG.cpu[G.diff], ai = f.ai, A = CONFIG.attacks, B = CONFIG.input.buffer;
+  const dist = Math.abs(o.x - f.x), kickR = A.kick.reach + 18, punchR = A.punch.reach + 14, to = o.x > f.x ? 1 : -1;
+  inp.l = inp.r = inp.b = false;
+  if (o.state === 'attack' && o.atkId !== ai.seen && o.t >= d.reaction && dist < A[o.move].reach + 60) {
+    ai.seen = o.atkId;
+    if (Math.random() < d.block) { ai.plan = 'block'; ai.t = rnd(16, 26); }
+  }
+  if (f.state === 'attack' && f.connected && f.move === 'punch' && ai.combo !== f.atkId) {
+    ai.combo = f.atkId;
+    if (Math.random() < d.combo) inp.buf[f.combo < 2 && dist < punchR - 20 ? 'punch' : 'kick'] = B + 4;
+  }
+  if (airborne(f)) {
+    if (f.vy > 1 && dist < kickR && !ai.air && f.state === 'jump') { ai.air = true; inp.buf.kick = B; }
+  } else ai.air = false;
+
+  if (--ai.t <= 0) {
+    const r = Math.random();
+    ai.t = d.think * rnd(.6, 1.4);
+    if (o.state === 'down' || o.state === 'getup') ai.plan = r < .5 ? 'back' : 'wait';
+    else if (dist > kickR) {
+      ai.plan = r < .1 && dist < 330 ? 'jump' : r < .86 ? 'fwd' : 'wait';
+      if (ai.plan === 'jump') { inp.buf.jump = B; ai.t = 30; }
+    } else if (r < d.aggression) {
+      ai.plan = 'wait';
+      inp.buf[dist < punchR && Math.random() < .6 ? 'punch' : 'kick'] = B;
+    } else {
+      const q = Math.random();
+      ai.plan = q < .4 ? 'back' : q < .4 + d.block * .5 ? 'block' : q < .9 ? 'fwd' : 'wait';
+    }
+  }
+  const dir = ai.plan === 'fwd' || ai.plan === 'jump' ? to : ai.plan === 'back' ? -to : 0;
+  inp.l = dir < 0; inp.r = dir > 0; inp.b = ai.plan === 'block';
+}
+
+/* ---------- Aliran match ---------- */
+const say = (text, size, life, color = '#f6ead0') => { G.text = { text, size, life, t: 0, color }; };
+function shake(n) { if (!reduced.matches) G.shake = Math.max(G.shake, n * CONFIG.effects.shake); }
+
+function startMatch(mode) {
+  if (mode) G.mode = mode;
+  G.wins = [0, 0]; G.round = 1; G.paused = false;
+  $('menu').hidden = $('over').hidden = $('pause').hidden = true;
+  document.body.classList.add('playing');
+  if (document.activeElement) document.activeElement.blur();
+  initAudio(); startRound();
+}
+function startRound() {
+  G.f = [makeFighter(0, 300, 1), makeFighter(1, 660, -1)];
+  inputs[1] = newInput(); G.parts.length = 0; G.hitstop = 0; G.shake = 0; G.winner = -1;
+  G.time = CONFIG.roundTime * 60; G.scene = 'intro'; G.t = 0;
+  say('Round ' + G.round, 96, 55);
+}
+function endRound(byTime) {
+  const [a, b] = G.f;
+  G.winner = a.hp === b.hp ? -1 : a.hp > b.hp ? 0 : 1;
+  if (G.winner >= 0) G.wins[G.winner]++;
+  G.scene = 'roundEnd'; G.t = 0; G.byTime = byTime;
+  say(G.winner < 0 ? 'Seri' : byTime ? 'Masa tamat' : 'K.O.', byTime || G.winner < 0 ? 96 : 170, 90, byTime ? '#f6ead0' : '#ffc861');
+  if (byTime) sfx.bell();
+}
+function finishMatch() {
+  G.scene = 'over';
+  const w = G.winner;
+  document.body.classList.remove('playing');
+  $('overTitle').textContent = CONFIG.fighters[w].name + ' menang';
+  $('overTitle').style.color = LOOK[w].accent;
+  $('overSub').textContent = (G.byTime ? 'Menang masa' : 'K.O.') + ', ' + G.wins[0] + ' - ' + G.wins[1] +
+    (G.mode === 'cpu' ? (w === 0 ? '. Player 1 tewaskan CPU.' : '. CPU ambil match ni.') : '. Tahniah Player ' + (w + 1) + '.');
+  $('over').hidden = false; clearInput(); $('rematch').focus();
+}
+function toMenu() {
+  G.scene = 'menu'; G.paused = false; G.text = null; G.parts.length = 0; G.shake = 0; G.hitstop = 0; clearInput();
+  document.body.classList.remove('playing');
+  G.f = [makeFighter(0, 300, 1), makeFighter(1, 660, -1)];
+  $('over').hidden = $('pause').hidden = true; $('menu').hidden = false; $('goCpu').focus();
+}
+function setPause(p) {
+  if (G.paused === p) return;
+  G.paused = p; $('pause').hidden = !p; clearInput();
+  if (p) $('resume').focus(); else { document.activeElement.blur(); initAudio(); }
+}
+$('goCpu').onclick = () => startMatch('cpu');
+$('go2p').onclick = () => startMatch('2p');
+$('rematch').onclick = () => startMatch();
+$('toMenu').onclick = $('quit').onclick = toMenu;
+$('resume').onclick = () => setPause(false);
+for (const b of document.querySelectorAll('[data-d]')) b.onclick = () => {
+  G.diff = b.dataset.d;
+  for (const x of document.querySelectorAll('[data-d]')) x.setAttribute('aria-pressed', x === b);
+};
+
+/* ---------- Satu langkah simulasi (1/60 saat) ---------- */
+const NONE = newInput();
+function step() {
+  G.tick++;
+  const [a, b] = G.f;
+  for (const f of G.f) { f.px = f.x; f.py = f.y; }
+  G.shake = G.shake > .3 ? G.shake * .86 : 0;
+  updateParts();
+  if (G.text && ++G.text.t > G.text.life) G.text = null;
+  if (G.hitstop > 0) { G.hitstop--; for (const f of G.f) if (f.flash > 0) f.flash--; return; }      // input masih masuk buffer masa hitstop
+
+  const fighting = G.scene === 'fight';
+  if (fighting && G.mode === 'cpu') cpu(b, a, inputs[1]);
+  updateFighter(a, b, fighting ? inputs[0] : NONE);
+  updateFighter(b, a, fighting ? inputs[1] : NONE);
+  separate(a, b);
+
+  if (fighting) {
+    const ha = touches(a, b), hb = touches(b, a), ma = a.move, mb = b.move;   // kira dulu, supaya boleh trade
+    if (ha) a.didHit = true;
+    if (hb) b.didHit = true;
+    if (ha) applyHit(a, b, ma);
+    if (hb) applyHit(b, a, mb);
+    G.time--;
+    if (a.hp <= 0 || b.hp <= 0) endRound(false);
+    else if (G.time <= 0) endRound(true);
+    else if (G.time <= 600 && G.time % 60 === 0) sfx.tick();
+  } else if (G.scene === 'intro') {
+    if (++G.t === 56) { say('Lawan!', 130, 34, '#ffc861'); sfx.bell(); }
+    if (G.t >= 62) { G.scene = 'fight'; for (const i of inputs) i.buf.punch = i.buf.kick = i.buf.jump = 0; }
+  } else if (G.scene === 'roundEnd') {
+    if (++G.t > 130) {
+      if (G.winner >= 0 && G.wins[G.winner] >= CONFIG.roundsToWin) finishMatch();
+      else { G.round++; startRound(); return; }
+    }
+  }
+  for (const f of G.f) {
+    updatePose(f); joints(f); updateTail(f);
+    if (f.ghost > f.hp && f.state !== 'hurt') f.ghost = Math.max(f.hp, f.ghost - .9);
+  }
+}
+
+function updatePose(f) {
+  let p = POSE.idle, k = .3;
+  const bob = Math.sin(G.tick * .09 + f.id * 2);
+  if (f.state === 'attack') {
+    const a = atkFrames(f), kick = f.move === 'kick';
+    if (f.t <= a.from) { p = f.air ? POSE.jump : kick ? POSE.kickW : POSE.punchW; k = .5; }
+    else if (f.t <= a.to + 3) { p = f.air ? (kick ? POSE.airKick : POSE.airPunch) : kick ? POSE.kickA : POSE.punchA; k = .9; }
+    if (!kick && f.alt) p = { ...p, au: p.bu, al: p.bl, bu: p.au, bl: p.al };
+  } else if (f.state === 'jump') p = POSE.jump;
+  else if (f.state === 'block' || f.state === 'blockstun') { p = POSE.block; k = .6; }
+  else if (f.state === 'hurt') { p = POSE.hurt; k = .7; }
+  else if (f.state === 'down') { p = airborne(f) ? POSE.fall : POSE.down; k = .35; }
+  else if (f.state === 'getup') p = POSE.getup;
+  else if ((G.scene === 'roundEnd' || G.scene === 'over') && G.winner === f.id && G.t > 35) { p = POSE.win; k = .15; }
+  else if (f.state === 'walk') {
+    const s = Math.sin(f.walk), c = Math.cos(f.walk);
+    p = { ...POSE.idle, lu: 6 + s * 32, ll: -12 + s * 14 - Math.max(0, c) * 32, ru: 6 - s * 32, rl: -12 - s * 14 - Math.max(0, -c) * 32 };
+    k = .5;
+  } else p = { ...POSE.idle, lu: 32 + bob * 2, ll: -2 - bob * 2, ru: -20 - bob, rl: -42 - bob * 2, al: 128 + bob * 4, bl: 112 + bob * 4 };
+  for (const n in f.pose) f.pose[n] += (p[n] - f.pose[n]) * k;
+}
+
+// Kira kedudukan sendi (ruang tempatan, menghadap kanan)
+function joints(f) {
+  const p = f.pose, R = Math.PI / 180;
+  const go = (o, deg, len) => ({ x: o.x + Math.sin(deg * R) * len, y: o.y + Math.cos(deg * R) * len });
+  const o = { x: 0, y: 0 };
+  const k1 = go(o, p.lu, THIGH), f1 = go(k1, p.ll, SHIN), k2 = go(o, p.ru, THIGH), f2 = go(k2, p.rl, SHIN);
+  const drop = airborne(f) ? 80 : Math.max(f1.y, f2.y, k1.y, k2.y, 12) + 5;   // kaki paling rendah pijak tanah
+  const hip = { x: p.shift, y: -drop };
+  const mv = q => ({ x: q.x + hip.x, y: q.y + hip.y });
+  const neck = go(hip, 180 - p.lean, TORSO);
+  const e1 = go(neck, p.au, UARM), h1 = go(e1, p.al, FARM), e2 = go(neck, p.bu, UARM), h2 = go(e2, p.bl, FARM);
+  const head = go(neck, 180 - p.lean * .7, 21);
+  f.j = { hip, neck, head, k1: mv(k1), f1: mv(f1), k2: mv(k2), f2: mv(f2), e1, h1, e2, h2 };
+  if (f.state === 'attack') {
+    const a = atkFrames(f);
+    if (f.t > a.from - 1 && f.t <= a.to + 2) f.swing.push(world(f, f.move === 'kick' ? f.j.f1 : f.alt ? h2 : h1));
+    else if (f.swing.length) f.swing.shift();
+    if (f.swing.length > 6) f.swing.shift();
+  } else if (f.swing.length) f.swing.shift();
+}
+const world = (f, q) => ({ x: f.x + q.x * f.face * f.look.scale, y: GROUND + f.y + q.y * f.look.scale });
+const tailAnchor = f => f.id === 0 ? world(f, { x: f.j.hip.x - 10, y: f.j.hip.y - 6 }) : world(f, { x: f.j.neck.x - 8, y: f.j.neck.y - 2 });
+function updateTail(f) {
+  const T = f.tail; Object.assign(T[0], tailAnchor(f));
+  const len = f.id === 0 ? 7 : 11;
+  for (let i = 1; i < T.length; i++) {
+    const a = T[i - 1], b = T[i];
+    b.y += 2.4; b.x -= f.face * 1.3; b.y += Math.sin(G.tick * .15 - i * .8) * .9;
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+    b.x = a.x + dx / d * len; b.y = Math.min(a.y + dy / d * len, GROUND - 2);
+  }
+}
+
+/* ---------- Partikel ---------- */
+function spark(x, y, dir, color, n, ring) {
+  n = Math.round(n * CONFIG.effects.particles);
+  for (let i = 0; i < n; i++) {
+    const a = rnd(-1.1, 1.1), s = rnd(4, 13);
+    G.parts.push({ x, y, vx: Math.cos(a) * s * dir, vy: Math.sin(a) * s - 1, t: 0, life: rnd(10, 20), color, w: rnd(2, 5), g: .35 });
+  }
+  if (ring) G.parts.push({ x, y, vx: 0, vy: 0, t: 0, life: 9, color, ring: true, g: 0 });
+}
+function dust(x, n) {
+  for (let i = 0; i < n; i++)
+    G.parts.push({ x: x + rnd(-16, 16), y: GROUND, vx: rnd(-2.4, 2.4), vy: rnd(-1.4, -.2), t: 0, life: rnd(12, 22), color: '#b9ae98', dust: true, w: rnd(3, 7), g: 0 });
+}
+function updateParts() {
+  for (const p of G.parts) { p.t++; p.x += p.vx; p.y += p.vy; p.vy += p.g; p.vx *= .9; }
+  G.parts = G.parts.filter(p => p.t < p.life);
+}
+
+/* ---------- Lukis latar (sekali je, simpan dalam canvas lain) ---------- */
+const bg = document.createElement('canvas');
+let view = 1;
+function paintBg() {
+  bg.width = canvas.width; bg.height = canvas.height;
+  const c = bg.getContext('2d'); c.scale(view, view);
+  let seed = 7; const r = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  let g = c.createLinearGradient(0, 0, 0, 400);
+  g.addColorStop(0, '#0b1f27'); g.addColorStop(.6, '#1c4347'); g.addColorStop(1, '#6b5a42');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  // Bangunan
+  for (let x = -20; x < W;) {
+    const w = 50 + r() * 70, h = 130 + r() * 130;
+    c.fillStyle = r() > .5 ? '#122c33' : '#0f262d'; c.fillRect(x, 350 - h, w, h + 60);
+    for (let wy = 362 - h; wy < 300; wy += 17) for (let wx = x + 9; wx < x + w - 12; wx += 15)
+      if (r() > .68) { c.fillStyle = r() > .5 ? 'rgba(255,200,97,.36)' : 'rgba(160,205,205,.2)'; c.fillRect(wx, wy, 6, 8); }
+    x += w + 4;
+  }
+  // Gerai pasar malam
+  const stalls = [['SATAY', '#a83a2a'], ['AIR BALANG', '#24706e'], ['APAM BALIK', '#b0701f'], ['NASI LEMAK', '#2f5c96'], ['CENDOL', '#3f7440']];
+  stalls.forEach(([name, col], i) => {
+    const x = 4 + i * 192, w = 184;
+    c.fillStyle = '#1b1713'; c.fillRect(x + 10, 262, w - 20, 146);
+    g = c.createRadialGradient(x + w / 2, 285, 5, x + w / 2, 310, 105);
+    g.addColorStop(0, 'rgba(255,196,96,.6)'); g.addColorStop(1, 'rgba(255,150,60,0)');
+    c.fillStyle = g; c.fillRect(x + 10, 262, w - 20, 100);
+    // Penjual dan pelanggan
+    for (let p = 0; p < 4; p++) {
+      const px = x + 34 + p * 38 + r() * 10, ph = 60 + r() * 16;
+      c.fillStyle = '#17201f'; c.beginPath(); c.arc(px, 392 - ph, 10, 0, 7); c.fill();
+      c.beginPath(); c.roundRect(px - 15, 404 - ph, 30, ph, 11); c.fill();
+    }
+    c.fillStyle = '#33271d'; c.fillRect(x + 6, 360, w - 12, 50);
+    c.fillStyle = '#4a3827'; c.fillRect(x + 2, 354, w - 4, 8);
+    c.fillStyle = col; c.fillRect(x + 28, 370, w - 56, 28);
+    c.fillStyle = '#f6ead0'; c.font = '19px ' + DISPLAY; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(name, x + w / 2, 385);
+    const n = 8, sw = w / n;
+    for (let s = 0; s < n; s++) {
+      c.fillStyle = s % 2 ? '#cfc2a4' : col;
+      c.beginPath(); c.moveTo(x + 14 + s * (w - 28) / n, 222); c.lineTo(x + 14 + (s + 1) * (w - 28) / n, 222);
+      c.lineTo(x + (s + 1) * sw, 262); c.arc(x + (s + .5) * sw, 262, sw / 2, 0, Math.PI); c.closePath(); c.fill();
+    }
+    g = c.createLinearGradient(0, 220, 0, 276); g.addColorStop(0, 'rgba(0,0,0,.45)'); g.addColorStop(1, 'rgba(0,0,0,.08)');
+    c.fillStyle = g; c.fillRect(x, 220, w, 56);
+  });
+  // Jalan tar
+  g = c.createLinearGradient(0, 406, 0, H); g.addColorStop(0, '#2a3230'); g.addColorStop(1, '#141c1d');
+  c.fillStyle = g; c.fillRect(0, 406, W, H - 406);
+  for (let i = 0; i < 5; i++) {
+    c.save(); c.translate(96 + i * 192, 424); c.scale(1, .2);
+    g = c.createRadialGradient(0, 0, 0, 0, 0, 120); g.addColorStop(0, 'rgba(255,190,90,.3)'); g.addColorStop(1, 'rgba(255,190,90,0)');
+    c.fillStyle = g; c.fillRect(-120, -120, 240, 240); c.restore();
+  }
+  for (let i = 0; i < 240; i++) { c.fillStyle = r() > .5 ? 'rgba(255,255,255,.05)' : 'rgba(0,0,0,.2)'; c.fillRect(r() * W, 410 + r() * 130, 2 + r() * 5, 1.5); }
+  // Mentol
+  c.lineWidth = 1.5;
+  for (let k = 0; k < 4; k++) {
+    const x0 = k * 240; c.strokeStyle = '#0a1415';
+    c.beginPath(); c.moveTo(x0, 118); c.quadraticCurveTo(x0 + 120, 190, x0 + 240, 118); c.stroke();
+    for (let q = .08; q < 1; q += .14) {
+      const bx = x0 + 240 * q, by = 118 + 2 * (1 - q) * q * 72 + 5;
+      g = c.createRadialGradient(bx, by, 0, bx, by, 17); g.addColorStop(0, 'rgba(255,214,130,.75)'); g.addColorStop(1, 'rgba(255,190,90,0)');
+      c.fillStyle = g; c.fillRect(bx - 17, by - 17, 34, 34);
+      c.fillStyle = '#ffe9b5'; c.beginPath(); c.arc(bx, by, 3.4, 0, 7); c.fill();
+    }
+  }
+  // Gelapkan sikit supaya fighter menonjol
+  c.fillStyle = 'rgba(8,20,23,.3)'; c.fillRect(0, 0, W, 408);
+}
+
+/* ---------- Lukis fighter ---------- */
+function limb(pts, w, color, line, solid) {
+  ctx.lineCap = ctx.lineJoin = 'round';
+  for (let pass = solid ? 1 : 0; pass < 2; pass++) {
+    ctx.strokeStyle = pass ? color : line; ctx.lineWidth = pass ? w : w + 5;
+    ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+  }
+}
+function ball(p, r, color, line) {
+  ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 7);
+  ctx.strokeStyle = line; ctx.lineWidth = 5; ctx.stroke(); ctx.fillStyle = color; ctx.fill();
+}
+const mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+
+function drawFighter(f, al) {
+  const x = f.px + (f.x - f.px) * al, y = f.py + (f.y - f.py) * al, j = f.j;
+  const L = f.flash > 0 ? { ...f.look, ...WHITE } : f.look, B = f.look.bulk;
+  const jit = G.hitstop > 0 && (f.state === 'hurt' || f.state === 'down') ? (G.tick % 2 ? 3 : -3) : 0;
+
+  // Bayang
+  ctx.fillStyle = 'rgba(0,0,0,.42)'; ctx.beginPath();
+  const lying = f.state === 'down' && !airborne(f);
+  ctx.ellipse(x, GROUND + 5, (lying ? 78 : 46) * (1 + y / 420), 8 * (1 + y / 420), 0, 0, 7); ctx.fill();
+
+  // Kesan ayunan
+  if (f.swing.length > 1 && !reduced.matches) {
+    ctx.strokeStyle = f.look.trail; ctx.lineCap = 'round';
+    for (let i = 1; i < f.swing.length; i++) {
+      ctx.globalAlpha = i / f.swing.length * .5; ctx.lineWidth = 5 + i * 3;
+      ctx.beginPath(); ctx.moveTo(f.swing[i - 1].x, f.swing[i - 1].y); ctx.lineTo(f.swing[i].x, f.swing[i].y); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  if (f.inv > 0 && G.tick % 6 < 3) ctx.globalAlpha = .55;
+
+  // Selempang / skaf
+  const off = { x: x - f.x + jit, y: y - f.y };
+  ctx.save(); ctx.translate(off.x, off.y);
+  const tailW = f.id === 0 ? 8 : 11;
+  for (let pass = 0; pass < 2; pass++) for (let i = 1; i < f.tail.length; i++) {
+    ctx.strokeStyle = pass ? L.trail : L.line; ctx.lineWidth = tailW * (1 - i / 13) + (pass ? 0 : 4); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(f.tail[i - 1].x, f.tail[i - 1].y); ctx.lineTo(f.tail[i].x, f.tail[i].y); ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.save(); ctx.translate(x + jit, GROUND + y); ctx.scale(f.face * f.look.scale, f.look.scale);
+  const leg = (h, k, ft, back) => {
+    limb([h, k, ft], 18 * B, L.pants, L.line);
+    if (f.id === 1) limb([mix(k, ft, .55), ft], 13 * B, L.wrap, L.line, true);
+    const a = Math.atan2(ft.y - k.y, ft.x - k.x) - Math.PI / 2;
+    ctx.save(); ctx.translate(ft.x, ft.y); ctx.rotate(airborne(f) || f.state === 'attack' || f.state === 'down' ? a : 0);
+    ctx.beginPath(); ctx.roundRect(-7, -6, 25, 12, 6); ctx.strokeStyle = L.line; ctx.lineWidth = 4; ctx.stroke();
+    ctx.fillStyle = f.id === 0 ? L.skin : L.hair; ctx.fill(); ctx.restore();
+    if (back) { /* kaki belakang digelapkan */ if (f.flash <= 0) limb([h, k, ft], 18 * B, 'rgba(0,0,0,.2)', '', true); }
+  };
+  const arm = (e, h, back) => {
+    limb([j.neck, e, h], 13 * B, f.id === 0 ? L.skin : L.top, L.line);
+    limb([mix(e, h, .45), h], 13 * B, L.wrap, L.line, true);
+    if (back && f.flash <= 0) limb([j.neck, e, h], 13 * B, 'rgba(0,0,0,.22)', '', true);
+    ball(h, 9 * B, L.skin, L.line);
+  };
+  arm(j.e2, j.h2, true);
+  leg(j.hip, j.k2, j.f2, true);
+  leg(j.hip, j.k1, j.f1);
+  // Badan
+  const chest = mix(j.hip, j.neck, .82), belly = mix(j.hip, j.neck, .1);
+  limb([belly, chest], 31 * B, L.top, L.line);
+  const nx = j.neck.y - j.hip.y, ny = j.hip.x - j.neck.x, nl = Math.hypot(nx, ny) || 1, n = { x: -nx / nl, y: -ny / nl };
+  if (f.flash <= 0) {
+    ctx.strokeStyle = L.topDark; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    if (f.id === 0) for (const t of [.3, .52, .74]) {        // belang
+      const q = mix(j.hip, j.neck, t);
+      ctx.beginPath(); ctx.moveTo(q.x - n.x * 14, q.y - n.y * 14); ctx.lineTo(q.x - n.x * 1, q.y - n.y * 1 + 4); ctx.stroke();
+    } else {                                                  // lipatan baju
+      const s = mix(j.hip, j.neck, .92), e = mix(j.hip, j.neck, .18);
+      ctx.beginPath(); ctx.moveTo(s.x - n.x * 4, s.y); ctx.lineTo(e.x + n.x * 10, e.y + n.y * 10); ctx.stroke();
+    }
+  }
+  limb([{ x: j.hip.x - n.x * 12, y: j.hip.y - n.y * 12 - 4 }, { x: j.hip.x + n.x * 12, y: j.hip.y + n.y * 12 - 4 }], 9, f.id === 0 ? L.trail : L.hair, L.line);
+  // Kepala
+  ctx.save(); ctx.translate(j.head.x, j.head.y); ctx.rotate(f.pose.lean * Math.PI / 180 * (f.state === 'down' ? 1 : .6));
+  if (f.id === 0) {
+    ctx.beginPath();                                          // rambut surai
+    for (let i = 0; i <= 9; i++) { const a = -2.9 + i * .26 - .55, r = i % 2 ? 29 : 19; ctx.lineTo(Math.cos(a) * r - 2, Math.sin(a) * r); }
+    ctx.lineTo(-19, 11); ctx.closePath(); ctx.fillStyle = L.hair; ctx.strokeStyle = L.line; ctx.lineWidth = 4; ctx.stroke(); ctx.fill();
+  }
+  ball({ x: 0, y: 0 }, 17, L.skin, L.line);
+  if (f.id === 0) {
+    ctx.fillStyle = L.hair; ctx.beginPath(); ctx.arc(-2, -3, 17, Math.PI * .95, Math.PI * 1.8); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = L.accent; ctx.fillRect(-17, -9, 33, 6);
+  } else {
+    ctx.fillStyle = L.hair; ctx.beginPath(); ctx.arc(0, 0, 18, Math.PI * .72, Math.PI * 1.88); ctx.quadraticCurveTo(2, -6, -4, 4); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = L.wrap; ctx.beginPath(); ctx.arc(0, 0, 17.5, .12, Math.PI * .84); ctx.closePath(); ctx.fill();
+  }
+  if (f.flash <= 0) {
+    ctx.strokeStyle = ctx.fillStyle = L.line; ctx.lineWidth = 2.6;
+    if (f.state === 'hurt' || f.state === 'down') { ctx.beginPath(); ctx.moveTo(5, -3); ctx.lineTo(11, 2); ctx.moveTo(11, -3); ctx.lineTo(5, 2); ctx.stroke(); }
+    else { ctx.beginPath(); ctx.ellipse(9, 0, 2.2, 3.2, 0, 0, 7); ctx.fill(); if (f.id === 0) { ctx.beginPath(); ctx.moveTo(6, 9); ctx.lineTo(13, 8); ctx.stroke(); } }
+  }
+  ctx.restore();
+  if (f.id === 1) limb([{ x: j.neck.x - 9, y: j.neck.y }, { x: j.neck.x + 8, y: j.neck.y + 1 }], 11, L.trail, L.line);
+  arm(j.e1, j.h1);
+  ctx.restore(); ctx.globalAlpha = 1;
+}
+
+/* ---------- HUD ---------- */
+function text(s, x, y, size, color, align = 'center') {
+  ctx.font = size + 'px ' + DISPLAY; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#0a1314'; ctx.lineWidth = Math.max(4, size * .11); ctx.strokeText(s, x, y);
+  ctx.fillStyle = color; ctx.fillText(s, x, y);
+}
+function bar(f) {
+  const left = f.id === 0, w = 384, h = 24, y = 26, inner = left ? W / 2 - 50 : W / 2 + 50, s = left ? -1 : 1, max = CONFIG.maxHealth;
+  const slab = (len, col) => {
+    if (len <= 0) return;
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(inner, y); ctx.lineTo(inner + s * len, y);
+    ctx.lineTo(inner + s * (len - 9), y + h); ctx.lineTo(inner - s * 9, y + h); ctx.fill();
+  };
+  ctx.lineWidth = 7; ctx.strokeStyle = '#0a1314'; ctx.lineJoin = 'round'; ctx.beginPath(); ctx.moveTo(inner, y); ctx.lineTo(inner + s * w, y);
+  ctx.lineTo(inner + s * (w - 9), y + h); ctx.lineTo(inner - s * 9, y + h); ctx.closePath(); ctx.stroke();
+  slab(w, '#2b3a3a'); slab(w * f.ghost / max, '#f6ead0');
+  slab(w * f.hp / max, f.hp / max < .25 && G.tick % 20 < 10 ? '#ff3d3d' : f.look.accent);
+  const out = left ? W / 2 - 50 - w + 10 : W / 2 + 50 + w - 10, who = G.mode === 'cpu' ? (left ? 'P1' : 'CPU') : 'P' + (f.id + 1);
+  text(f.def.name + '  ' + who, out, y + 43, 22, '#f6ead0', left ? 'left' : 'right');
+  for (let i = 0; i < CONFIG.roundsToWin; i++) {
+    ctx.beginPath(); ctx.arc(inner + s * (12 + i * 24), y + 42, 8, 0, 7);
+    ctx.fillStyle = i < G.wins[f.id] ? '#ffc861' : '#2b3a3a'; ctx.strokeStyle = '#0a1314'; ctx.lineWidth = 5; ctx.stroke(); ctx.fill();
+  }
+  if (f.combo > 1 && f.comboShow > 0) text(f.combo + ' HIT', left ? 60 : W - 60, 128, 40, '#ffc861', left ? 'left' : 'right');
+}
+
+function render(al) {
+  ctx.setTransform(view, 0, 0, view, 0, 0);
+  const s = G.shake; ctx.save();
+  // Zoom sikit masa shake supaya tepi skrin tak nampak kosong
+  if (s) { const z = 1 + s * 2.2 / W; ctx.translate(W / 2 + rnd(-s, s), H / 2 + rnd(-s, s) * .7); ctx.scale(z, z * 1.01); ctx.translate(-W / 2, -H / 2); }
+  ctx.drawImage(bg, 0, 0, W, H);
+  if (G.hitstop > 0) al = 1;
+  const order = G.f[0].state === 'attack' ? [G.f[1], G.f[0]] : G.f;    // penyerang kat depan
+  for (const f of order) drawFighter(f, al);
+  for (const p of G.parts) {
+    const k = 1 - p.t / p.life; ctx.globalAlpha = p.dust ? k * .4 : k;
+    if (p.ring) { ctx.strokeStyle = p.color; ctx.lineWidth = 9 * k; ctx.beginPath(); ctx.arc(p.x, p.y, 14 + p.t * 5, 0, 7); ctx.stroke(); }
+    else if (p.dust) { ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.w * (1.6 - k * .6), 0, 7); ctx.fill(); }
+    else { ctx.strokeStyle = p.color; ctx.lineWidth = p.w * k; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 2, p.y - p.vy * 2); ctx.stroke(); }
+  }
+  ctx.globalAlpha = 1;
+  if (CONFIG.showHitboxes) for (const f of G.f) {
+    const box = (b, c) => { ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.strokeRect(b.x1, GROUND + b.y1, b.x2 - b.x1, b.y2 - b.y1); };
+    box(hurtBox(f), '#5dff8f');
+    if (f.state === 'attack') { const a = atkFrames(f); if (f.t > a.from && f.t <= a.to) box(hitBox(f), '#ff4040'); }
+  }
+  ctx.restore();
+
+  if (G.scene === 'menu') return;
+  for (const f of G.f) bar(f);
+  const sec = Math.ceil(Math.max(0, G.time) / 60);
+  text(sec, W / 2, 42, 52, sec <= 10 ? '#ff6a4d' : '#f6ead0');
+  if (G.text) {
+    const t = G.text, z = reduced.matches ? 1 : 1 + Math.max(0, 1 - t.t / 7) * .7;
+    ctx.globalAlpha = Math.min(1, t.t / 4, (t.life - t.t + 1) / 8);
+    text(t.text, W / 2, 165, t.size * z, t.color); ctx.globalAlpha = 1;
+  }
+}
+
+/* ---------- Loop: simulasi tetap 60Hz, render ikut monitor ---------- */
+let last = 0, acc = 0;
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(now - last, 100); last = now;
+  if (!G.paused) {
+    acc += dt * (G.scene === 'roundEnd' && !G.byTime && G.t < 30 ? CONFIG.effects.koSlowmo : 1);
+    while (acc >= STEP) { acc -= STEP; step(); }
+  }
+  render(clamp(acc / STEP, 0, 1));
+}
+function resize() {
+  const s = Math.min(innerWidth / W, innerHeight / H), dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.style.width = W * s + 'px'; canvas.style.height = H * s + 'px';
+  canvas.width = Math.max(1, Math.round(W * s * dpr)); canvas.height = Math.max(1, Math.round(H * s * dpr));
+  view = canvas.width / W; paintBg();
+}
+addEventListener('resize', resize);
+resize(); toMenu(); requestAnimationFrame(t => { last = t; loop(t); });
+</script>
+</body>
+</html>
